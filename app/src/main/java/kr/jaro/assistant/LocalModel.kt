@@ -32,7 +32,7 @@ class LocalModel {
                 nextEngine.initialize()
                 val initialMessages = history.takeLast(20).filter { it.text.isNotBlank() }.mapNotNull { item ->
                     when (item.role) {
-                        "user" -> Message.user(item.text)
+                        "user" -> Message.user(item.asModelPrompt())
                         "assistant" -> Message.model(item.text)
                         else -> null
                     }
@@ -69,5 +69,14 @@ class LocalModel {
         runCatching { engine?.close() }
         conversation = null
         engine = null
+    }
+}
+
+private fun ChatMessage.asModelPrompt(): String = buildString {
+    append(text)
+    if (!attachmentText.isNullOrBlank()) {
+        if (isNotEmpty()) appendLine().appendLine()
+        appendLine("[첨부한 텍스트 파일: ${attachmentName ?: "파일"}]")
+        append(attachmentText)
     }
 }
