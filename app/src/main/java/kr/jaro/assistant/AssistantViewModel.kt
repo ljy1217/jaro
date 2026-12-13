@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 
 data class AssistantState(
     val messages: List<ChatMessage> = emptyList(),
+    val conversations: List<ChatConversation> = emptyList(),
+    val activeConversationId: String = "",
     val memories: List<PersonalMemory> = emptyList(),
     val modelReady: Boolean = false,
     val busy: Boolean = false,
@@ -31,9 +33,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
-            val history = store.load()
+            val activeId = store.activeConversationId()
+            val history = store.load(activeId)
+            val conversations = store.loadConversations()
             val memories = memoryStore.load()
-            _state.update { it.copy(messages = history, memories = memories) }
+            _state.update { it.copy(messages = history, conversations = conversations, activeConversationId = activeId, memories = memories) }
             val model = store.modelFile()
             if (model.isFile && model.length() > 0L) {
                 openModel(model, history)
@@ -154,20 +158,33 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun send(text: String) {
-        val prompt = text.trim()
-        if (prompt.isEmpty() || _state.value.busy || !_state.value.modelReady) return
+        send(text, null, null)
+    }
 
-        val user = ChatMessage("user", prompt, System.currentTimeMillis())
+    fun send(text: String, attachmentName: String?, attachmentText: String?) {
+        val prompt = text.trim()
+        if ((prompt.isEmpty() && attachmentText.isNullOrBlank()) || _state.value.busy || !_state.value.modelReady) return
+
+        val user = ChatMessage("user", prompt, System.currentTimeMillis(), attachmentName, attachmentText)
         val placeholder = ChatMessage("assistant", "", System.currentTimeMillis())
         val pending = _state.value.messages + user + placeholder
-        val relevantMemories = MemoryRecall.relevant(prompt, _state.value.memories)
+        val request = buildString {
+            if (prompt.isNotBlank()) append(prompt)
+            if (!attachmentText.isNullOrBlank()) {
+                if (isNotEmpty()) appendLine().appendLine()
+                appendLine("[첨부한 텍스트 파일: ${attachmentName ?: "파일"}]")
+                append(attachmentText)
+            }
+        }
+        val relevantMemories = MemoryRecall.relevant(request, _state.value.memories)
+        val activeId = _state.value.activeConversationId
         _state.update { it.copy(messages = pending, busy = true, status = "기기에서 답변을 만드는 중…", error = null) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            store.save(pending)
+            store.save(activeId, pending)
             val response = StringBuilder()
             runCatching {
-                localModel.reply(prompt, relevantMemories).collect { piece ->
+                localModel.reply(request, relevantMemories).collect { piece ->
                     response.append(piece)
                     _state.update { current ->
                         val visible = current.messages.toMutableList()
@@ -180,11 +197,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 _state.update { it.copy(error = error.message ?: "로컬 답변 생성에 실패했습니다.") }
             }
 
-            val finalMessages = _state.value.messages.filterNot { it.role == "assistant" && it.text.isBlank() }
-            store.save(finalMessages)
+            val current = _state.value.messages
+            val finalMessages = current.map { message ->
+                if (message.role == "assistant" && message.text.isNotBlank()) message.copy(text = cleanRepeatedText(message.text)) else message
+            }.filterNot { it.role == "assistant" && it.text.isBlank() }
+            store.save(activeId, finalMessages)
+            val updatedConversations = store.loadConversations()
             _state.update {
                 it.copy(
                     messages = finalMessages,
+                    conversations = updatedConversations,
                     busy = false,
                     status = if (it.error == null) "준비됨 · 대화는 이 기기에만 저장됩니다." else "답변을 완료하지 못했습니다."
                 )
@@ -194,13 +216,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearHistory() {
         if (_state.value.busy) return
+        val activeId = _state.value.activeConversationId
         viewModelScope.launch {
-            _state.update { it.copy(busy = true, status = "이 기기의 대화 기록을 지우는 중…", error = null) }
-            runCatching { store.clear() }
+            _state.update { it.copy(busy = true, status = "현재 대화 기록을 지우는 중…", error = null) }
+            runCatching { store.save(activeId, emptyList()) }
                 .onSuccess {
+                    val updatedConversations = store.loadConversations()
                     _state.update {
                         it.copy(
                             messages = emptyList(),
+                            conversations = updatedConversations,
                             busy = false,
                             status = if (it.modelReady) "준비됨 · 대화 기록을 삭제했습니다." else "대화 기록을 삭제했습니다."
                         )
@@ -210,6 +235,69 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     _state.update { it.copy(busy = false, error = error.message ?: "기록을 삭제하지 못했습니다.") }
                 }
         }
+    }
+
+    fun newConversation() {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            val conversation = store.createConversation()
+            val model = store.modelFile()
+            _state.update {
+                it.copy(
+                    activeConversationId = conversation.id,
+                    conversations = listOf(conversation) + it.conversations,
+                    messages = emptyList(),
+                    error = null
+                )
+            }
+            if (model.isFile && model.length() > 0L) openModel(model, emptyList())
+        }
+    }
+
+    fun openConversation(id: String) {
+        if (_state.value.busy || id == _state.value.activeConversationId) return
+        viewModelScope.launch {
+            val history = store.load(id)
+            store.setActive(id)
+            _state.update { it.copy(activeConversationId = id, messages = history, error = null) }
+            val model = store.modelFile()
+            if (model.isFile && model.length() > 0L) openModel(model, history)
+        }
+    }
+
+    fun deleteConversation(id: String) {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            val wasActive = id == _state.value.activeConversationId
+            val nextId = store.deleteConversation(id)
+            val conversations = store.loadConversations()
+            val history = if (wasActive && nextId != null) store.load(nextId) else _state.value.messages
+            _state.update {
+                it.copy(
+                    activeConversationId = if (wasActive) nextId ?: it.activeConversationId else it.activeConversationId,
+                    messages = history,
+                    conversations = conversations,
+                    error = null
+                )
+            }
+            if (wasActive && nextId != null) {
+                val model = store.modelFile()
+                if (model.isFile && model.length() > 0L) openModel(model, history)
+            }
+        }
+    }
+
+    private fun cleanRepeatedText(value: String): String {
+        val paragraphs = value.trim().split(Regex("\\n\\s*\\n")).filter { it.isNotBlank() }
+        val unique = mutableListOf<String>()
+        paragraphs.forEach { paragraph ->
+            if (unique.lastOrNull()?.trim() != paragraph.trim()) unique += paragraph.trim()
+        }
+        val joined = unique.joinToString("\n\n")
+        val sentences = joined.split(Regex("(?<=[.!?。！？])\\s+"))
+        val cleaned = mutableListOf<String>()
+        sentences.forEach { sentence -> if (cleaned.lastOrNull()?.trim() != sentence.trim()) cleaned += sentence }
+        return cleaned.joinToString(" ").ifBlank { value.trim() }
     }
 
     override fun onCleared() {
