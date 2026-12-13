@@ -76,6 +76,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectModel(uri: Uri, displayName: String) {
         if (_state.value.busy) return
+        val activeId = _state.value.activeConversationId
         viewModelScope.launch(Dispatchers.IO) {
             val destination = store.modelFile()
             val staged = File(destination.parentFile, "selected-model.next")
@@ -94,12 +95,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                 if (destination.isFile) check(destination.renameTo(backup)) { "기존 모델을 안전하게 보관하지 못했습니다." }
                 check(staged.renameTo(destination)) { "모델 파일을 앱 내부에 저장하지 못했습니다." }
 
-                if (openModel(destination, store.load(), displayName)) {
+                if (openModel(destination, store.load(activeId), displayName)) {
                     backup.delete()
                 } else {
                     destination.delete()
                     if (backup.isFile) check(backup.renameTo(destination)) { "이전 모델을 복구하지 못했습니다." }
-                    val restored = destination.isFile && openModel(destination, store.load(), previousName)
+                    val restored = destination.isFile && openModel(destination, store.load(activeId), previousName)
                     if (restored) {
                         _state.update {
                             it.copy(
