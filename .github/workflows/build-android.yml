@@ -22,30 +22,31 @@ jobs:
         run: ./gradlew --no-daemon :app:assembleDebug
       - name: Prepare APK and checksum
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/jaro-v1.0.2-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/jaro-v1.0.3-debug.apk
           cd app/build/outputs/apk/debug
-          sha256sum jaro-v1.0.2-debug.apk > jaro-v1.0.2-debug.apk.sha256
+          sha256sum jaro-v1.0.3-debug.apk > jaro-v1.0.3-debug.apk.sha256
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jaro-v1.0.2-debug-apk
+          name: jaro-v1.0.3-debug-apk
           path: |
-            app/build/outputs/apk/debug/jaro-v1.0.2-debug.apk
-            app/build/outputs/apk/debug/jaro-v1.0.2-debug.apk.sha256
+            app/build/outputs/apk/debug/jaro-v1.0.3-debug.apk
+            app/build/outputs/apk/debug/jaro-v1.0.3-debug.apk.sha256
           if-no-files-found: error
       - name: Publish downloadable APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.2
-          name: 자로 v1.0.2 (시험 APK)
+          tag_name: v1.0.3
+          name: 자로 v1.0.3 (시험 APK)
           body: |
-            자로 1.0.2 시험용 APK입니다.
-            LiteRT-LM 런타임 호환성을 높인 빌드입니다.
+            자로 1.0.3 시험용 APK입니다.
+            대화 목록, 새 대화, 로컬 텍스트 파일 첨부와 하단 입력창을 정리했습니다.
+            첨부는 TXT, MD, CSV, JSON 텍스트 파일을 지원합니다.
             APK SHA-256 파일도 함께 제공합니다.
-            기기에서 모델 로드와 대화가 확인되기 전까지 실기기 검증 완료본으로 간주하지 않습니다.
+            S24 Ultra에서 모델 로드와 대화 동작은 별도 실기기 확인이 필요합니다.
           prerelease: true
           overwrite_files: true
           files: |
-            app/build/outputs/apk/debug/jaro-v1.0.2-debug.apk
-            app/build/outputs/apk/debug/jaro-v1.0.2-debug.apk.sha256
+            app/build/outputs/apk/debug/jaro-v1.0.3-debug.apk
+            app/build/outputs/apk/debug/jaro-v1.0.3-debug.apk.sha256
